@@ -1,0 +1,196 @@
+name: Build Customer & Admin Android APKs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-apks:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build Customer & Admin APKs
+        run: |
+          for target in customer admin; do
+            if [ "$target" = "customer" ]; then
+              PKG="com.mlbb.skinvault.customer"
+              APP_NAME="MLBB Skin Vault"
+              SRC_HTML="customer_2.html"
+              [ ! -f "$SRC_HTML" ] && SRC_HTML="customer.html"
+            else
+              PKG="com.mlbb.skinvault.admin"
+              APP_NAME="MLBB Admin Vault"
+              SRC_HTML="admin_2.html"
+              [ ! -f "$SRC_HTML" ] && SRC_HTML="admin.html"
+            fi
+
+            PKG_PATH=$(echo "$PKG" | tr '.' '/')
+            PROJ_DIR="build_${target}"
+            mkdir -p "$PROJ_DIR/app/src/main/java/$PKG_PATH"
+            mkdir -p "$PROJ_DIR/app/src/main/res/values"
+            mkdir -p "$PROJ_DIR/app/src/main/assets"
+
+            cp "$SRC_HTML" "$PROJ_DIR/app/src/main/assets/index.html"
+
+            cat << 'EOF' > "$PROJ_DIR/settings.gradle"
+          rootProject.name = "MLBBVaultApp"
+          include ':app'
+          EOF
+
+            cat << EOF > "$PROJ_DIR/build.gradle"
+          buildscript {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+              dependencies {
+                  classpath 'com.android.tools.build:gradle:8.2.2'
+              }
+          }
+          allprojects {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          EOF
+
+            cat << EOF > "$PROJ_DIR/app/build.gradle"
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace "$PKG"
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId "$PKG"
+                  minSdk 23
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+                  debug {
+                      minifyEnabled false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+            cat << EOF > "$PROJ_DIR/app/src/main/res/values/strings.xml"
+          <resources>
+              <string name="app_name">$APP_NAME</string>
+          </resources>
+          EOF
+
+            cat << EOF > "$PROJ_DIR/app/src/main/AndroidManifest.xml"
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="@string/app_name"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+            cat << EOF > "$PROJ_DIR/app/src/main/java/$PKG_PATH/MainActivity.java"
+          package $PKG;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+              private WebView webView;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  webView = new WebView(this);
+                  setContentView(webView);
+
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setDatabaseEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  settings.setMediaPlaybackRequiresUserGesture(false);
+
+                  webView.setWebChromeClient(new WebChromeClient());
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          Uri uri = request.getUrl();
+                          String url = uri.toString();
+                          if (url.startsWith("file:///android_asset/") || url.contains("firebase") || url.contains("gstatic")) {
+                              return false;
+                          }
+                          Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                          startActivity(intent);
+                          return true;
+                      }
+                  });
+
+                  webView.loadUrl("file:///android_asset/index.html");
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webView != null && webView.canGoBack()) {
+                      webView.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+          }
+          EOF
+
+            gradle -p "$PROJ_DIR" assembleDebug --no-daemon
+            mkdir -p output_apks
+            cp "$PROJ_DIR/app/build/outputs/apk/debug/app-debug.apk" "output_apks/${target}-debug.apk"
+          done
+
+      - name: Upload Customer & Admin APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlbb-vault-apks
+          path: output_apks/*.apk
